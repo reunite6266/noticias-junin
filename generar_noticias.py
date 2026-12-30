@@ -332,7 +332,6 @@ CONTENIDO RECOLECTADO HOY DE LAS FUENTES:
             model=MODELO,
             contents=prompt,
             config=types.GenerateContentConfig(
-                tools=[types.Tool(google_search=types.GoogleSearch())],
                 temperature=0.2,
             ),
         )
