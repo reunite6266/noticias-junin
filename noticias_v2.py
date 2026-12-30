@@ -313,28 +313,25 @@ class Web:
             print(f"[directo] {url}: {e}")
         return self.con_navegador(url)[0]
 
-    def con_navegador(self, url: str, captura: bool = False, espera: int = 3000) -> tuple[str, bytes | None]:
+    def imagen(self, url: str) -> tuple[bytes, str]:
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        with limite(20, url), urllib.request.urlopen(req, timeout=12) as r:
+            return r.read(), r.headers.get_content_type()
+
+    def con_navegador(self, url: str, espera: int = 3000) -> tuple[str, None]:
         host = self.permitir(url)
         t0, pag = time.monotonic(), None
         try:
-            with limite(60 if captura else 40, url):
+            with limite(40, url):
                 pag = self.navegador().new_page(user_agent=UA, viewport={"width": 1280, "height": 900}, locale="es-AR")
                 pag.set_default_timeout(20000)
                 r = pag.goto(url, wait_until="domcontentloaded", timeout=20000)
                 if r and r.status >= 400:
                     raise RuntimeError(f"la página respondió error {r.status}")
                 pag.wait_for_timeout(espera)
-                foto = None
-                if captura:
-                    for _ in range(8):
-                        pag.evaluate("window.scrollBy(0, 700)")
-                        pag.wait_for_timeout(500)
-                    pag.evaluate("window.scrollTo(0, 0)")
-                    pag.wait_for_timeout(1000)
-                    foto = pag.screenshot(full_page=True)
                 contenido = pag.content()
                 self.fallos[host] = 0
-                return contenido, foto
+                return contenido, None
         except Exception:
             self.fallos[host] = self.fallos.get(host, 0) + 1
             raise
@@ -360,12 +357,12 @@ class IA:
         self.entrada = self.salida = 0
         self.agotados: set[str] = set()
 
-    def pedir(self, prompt: str, esquema, imagen: tuple[bytes, str] | None = None, buscar: bool = False,
+    def pedir(self, prompt: str, esquema, imagenes: list[tuple[bytes, str]] = (), buscar: bool = False,
               insistir: bool = False):
         from google.genai import types
         partes = [prompt]
-        if imagen:
-            partes.append(types.Part.from_bytes(data=imagen[0], mime_type=imagen[1]))
+        for datos, mime in imagenes:
+            partes.append(types.Part.from_bytes(data=datos, mime_type=mime))
         cfg = types.GenerateContentConfig(
             response_mime_type="application/json", response_schema=esquema,
             tools=[types.Tool(google_search=types.GoogleSearch())] if buscar else None)
@@ -810,13 +807,15 @@ def juntar_necrologicas(ctx: Contexto) -> tuple[list[dict], str]:
                 "corto:\n- velatorio: sala, dirección, día y horario. Si dice que no hubo, 'No hubo velatorio'.\n"
                 "- despedida: si es sepelio o cremación, lugar, día y hora.\n- casa_de_duelo: solo la dirección.\n"
                 "Si un dato no está, dejalo vacío. No pongas familiares ni la empresa fúnebre. "
-                "Copiá números y horarios exactos.\n\n"
+                "Si el lugar es un crematorio, es cremación aunque el aviso diga inhumación. Escribí días y horas así: "
+                "'el martes 29 a las 15:15', 'el lunes 28 de 19 a 24', y 'hoy' si es hoy. No escribas 'hs' ni fechas con "
+                "barras. No cambies ningún número.\n\n"
                 + "\n\n".join(f"AVISO {i}:\n{p['texto'][:1800]}" for i, p in enumerate(personas)), DatosAvisos)
             for a in r.avisos:
                 if not 0 <= a.id < len(personas):
                     continue
                 p = personas[a.id]
-                permitidos = numeros(p["texto"]) | {str(ctx.hoy.year)}
+                permitidos = numeros(p["texto"]) | {str(ctx.hoy.year), "24"}
                 vel, desp, casa = (limpio(v).rstrip(".") for v in (a.velatorio, a.despedida, a.casa_de_duelo))
                 if (vel or desp) and numeros(vel + " " + desp) <= permitidos:
                     p["velatorio"], p["despedida"] = vel, desp
@@ -960,25 +959,33 @@ def juntar_cartelera(ctx: Contexto) -> dict:
         if guardada.get("cine_dia", "") < (ctx.hoy - timedelta(days=8)).isoformat():
             guardada["cine"] = []
     try:
-        html, foto = ctx.web.con_navegador(URL_PLATEANET, captura=True, espera=5000)
+        html, _ = ctx.web.con_navegador(URL_PLATEANET, espera=6000)
         s = sopa(html)
-        afiches = [limpio(i["alt"]) for i in s.find_all("img", alt=True)
-                   if limpio(i["alt"]) and not re.search(r"logo|log in", i["alt"], re.I)]
-        afiches = list(dict.fromkeys(afiches))
+        fotos = {limpio(i["alt"]): urljoin(URL_PLATEANET, i.get("src", "")) for i in s.find_all("img", alt=True)
+                 if limpio(i["alt"]) and not re.search(r"logo|log in", i["alt"], re.I)}
+        afiches = list(fotos)
         cuenta = re.search(r"(\d+)\s+obras?", s.get_text(" "))
         if not afiches:
             raise RuntimeError("no se encontraron afiches")
         if cuenta and int(cuenta[1]) != len(afiches):
             ctx.falla(f"Plateanet dice {cuenta[1]} obras y se leyeron {len(afiches)}.")
         # Leer los afiches cuesta: solo se hace si cambió la lista
-        if sorted(afiches) != sorted(guardada.get("afiches", [])) or guardada.get("version") != 2:
-            r = ctx.ia.pedir(
-                "La captura muestra los afiches de los espectáculos del Teatro San Carlos de Junín. Para CADA obra de "
-                "esta lista devolvé: el mismo id; nombre corto y prolijo, con acentos, "
-                "sin 'en Junín', sin nombre de la gira y siempre con el nombre del artista si lo hay ('Moria', 'Pimpinela'); "
-                "día y mes de la función más próxima que se lee en su afiche (0 y 0 si no se lee con certeza); y tipo: "
-                "'musica' si es un cantante, una banda o un recital, 'teatro' si es obra, humor o stand up.\n"
-                + "\n".join(f"{i}. {a}" for i, a in enumerate(afiches)), Obras, imagen=(foto, "image/png"))
+        if sorted(afiches) != sorted(guardada.get("afiches", [])) or guardada.get("version") != 3:
+            pedido = (
+                "Te paso los afiches de los espectáculos del Teatro San Carlos de Junín, uno por imagen y en el mismo orden "
+                "que esta lista. Para CADA obra devolvé: el mismo id; nombre corto y prolijo, con acentos, sin 'en Junín', "
+                "sin nombre de la gira y siempre con el nombre del artista si lo hay ('Moria: La One', 'Pimpinela'); día y "
+                "mes de la función más próxima que se lee en su afiche (ojo con marzo y mayo; 0 y 0 si no se lee con "
+                "certeza); y tipo: 'musica' si es un cantante, una banda o un recital, 'teatro' si es obra, humor o charla.\n"
+                + "\n".join(f"{i}. {a}" for i, a in enumerate(afiches)))
+            imagenes = [ctx.web.imagen(u) for u in fotos.values()]
+            r = ctx.ia.pedir(pedido, Obras, imagenes=imagenes)
+            # Segunda lectura: si las dos no coinciden en la fecha, la fecha no se publica
+            otra = {o.id: (o.dia, o.mes) for o in ctx.ia.pedir(pedido, Obras, imagenes=imagenes).obras}
+            for o in r.obras:
+                if otra.get(o.id) != (o.dia, o.mes):
+                    ctx.falla(f"Plateanet: fecha dudosa en el afiche de {o.nombre}; se publicó sin fecha.")
+                    o.dia = o.mes = 0
             obras = {o.id: o for o in r.obras if 0 <= o.id < len(afiches)}
             if len(obras) < len(afiches):
                 ctx.falla(f"Plateanet: Gemini leyó {len(obras)} de {len(afiches)} afiches.")
@@ -988,7 +995,7 @@ def juntar_cartelera(ctx: Contexto) -> dict:
                 f = proxima(o.dia, o.mes, ctx.hoy) if o and o.dia and o.mes else None
                 guardada["obras"].append({"nombre": o.nombre if o else titulo_lindo(a),
                                           "fecha": f.isoformat() if f else "", "tipo": o.tipo if o else "teatro"})
-            guardada["afiches"], guardada["version"] = afiches, 2
+            guardada["afiches"], guardada["version"] = afiches, 3
     except Exception as e:
         ctx.falla(f"Plateanet: {e}. Se usa la última lectura.")
     obras = [o for o in guardada.get("obras", []) if not o["fecha"] or o["fecha"] >= ctx.hoy.isoformat()]
@@ -1066,7 +1073,7 @@ class EventoDia(BaseModel):
 class Borrador(BaseModel):
     puntos: list[Punto]
     eventos: list[EventoDia]
-    chiste: str
+    chiste_renglones: list[str]
 
 
 class Control(BaseModel):
@@ -1120,11 +1127,13 @@ def redactar(ctx: Contexto, notas: list[Nota]) -> tuple[dict[str, list[dict]], l
         "\n".join(f"- {t}" for t in ctx.estado["temas"].get("previos", [])[-60:])
     chistes = "\n".join(f"- {c['texto']}" for c in ctx.estado["chistes"][-40:] if c["dia"] < hoy.isoformat())
     b = ctx.ia.pedir(
-        f"{REGLAS}\n\n{AVISO_DATOS}\nHoy es {fecha_larga(hoy)}.\n\nCHISTE: uno corto y sano, que se entienda rápido y "
-        "tenga remate; mejor en diálogo de dos líneas. Sin política, religión, enfermedades graves, groserías ni "
+        f"{REGLAS}\n\n{AVISO_DATOS}\nHoy es {fecha_larga(hoy)}.\n\nCHISTE: uno corto, sano y con remate de verdad, en 2 "
+        "renglones de diálogo que empiecen con raya (—). Del estilo: '—Doctor, veo doble. ¿Qué hago?' '—Siéntese en esa "
+        "silla. No, en la otra.' No copies ese ni uses el del hijo lindo o el papá guapo. Sin política, religión, enfermedades graves, groserías ni "
         f"estereotipos. Distinto de estos:\n{chistes or '(ninguno)'}\n\nYA PUBLICADO en días anteriores (no lo repitas "
         f"salvo que haya una novedad real):\n{ya or '(nada)'}\n\nNOTAS:\n{listado(notas, 1500)}", Borrador, insistir=True)
-    puntos, eventos, chiste = b.puntos, b.eventos, b.chiste
+    puntos, eventos = b.puntos, b.eventos
+    chiste = "\n".join(limpio(x) for x in b.chiste_renglones if limpio(x))
     try:
         borr = json.dumps({"puntos": [p.model_dump() for p in puntos], "eventos": [e.model_dump() for e in eventos]},
                           ensure_ascii=False)
@@ -1134,7 +1143,7 @@ def redactar(ctx: Contexto, notas: list[Nota]) -> tuple[dict[str, list[dict]], l
             "notas; si no, corregilo o sacalo.\n2. No falta ningún hecho local importante de las NOTAS; si falta, "
             "agregalo.\n3. No hay dos puntos del mismo hecho.\n4. Cada punto está en su sección y tiene datos concretos."
             "\n5. No se repite nada YA PUBLICADO sin novedad.\nEn cambios, una línea por corrección.\n\n"
-            f"YA PUBLICADO:\n{ya or '(nada)'}\n\nBORRADOR:\n{borr}\n\nNOTAS:\n{listado(notas, 1500)}", Control)
+            f"YA PUBLICADO:\n{ya or '(nada)'}\n\nBORRADOR:\n{borr}\n\nNOTAS:\n{listado(notas, 1500)}", Control, insistir=True)
         if len(c.puntos) >= len(puntos) * 0.6:
             puntos, eventos = c.puntos, c.eventos
             print("[control]", *c.cambios, sep="\n  - ")
@@ -1163,7 +1172,7 @@ def redactar(ctx: Contexto, notas: list[Nota]) -> tuple[dict[str, list[dict]], l
         if f and hoy <= f <= hoy + timedelta(days=6) and 0 <= e.id_link < len(notas):
             ev.append({"fecha": f, "texto": limpio(e.texto).rstrip("."), "medio": notas[e.id_link].medio,
                        "url": notas[e.id_link].url})
-    return salida, ev, chiste.strip()
+    return salida, ev, chiste
 
 
 def redaccion_de_emergencia(notas: list[Nota]) -> dict[str, list[dict]]:
@@ -1252,12 +1261,10 @@ def nuevo_recuerdo(ctx: Contexto) -> dict | None:
             img = urljoin(u, og["content"])
             texto = limpio((s.h1.get_text(" ") if s.h1 else "") + " " + (s.title.get_text() if s.title else "") + " "
                            + sopa(crudo).get_text(" "))[:6000]
-            req = urllib.request.Request(img, headers={"User-Agent": UA})
-            with limite(20, img), urllib.request.urlopen(req, timeout=12) as resp:
-                foto, mime = resp.read(), resp.headers.get_content_type()
+            foto, mime = ctx.web.imagen(img)
             v = ctx.ia.pedir(f"{AVISO_DATOS}\nMirá la foto y el texto de la página. ¿La foto es de época y muestra Junín, "
                              "provincia de Buenos Aires? ¿Qué año dice el texto que tiene la foto? (0 si no lo dice.)\n\n"
-                             + texto, FotoVieja, imagen=(foto, mime))
+                             + texto, FotoVieja, imagenes=[(foto, mime)])
             if v.es_foto_de_junin_buenos_aires and v.es_foto_de_epoca and 1960 <= v.anio_que_dice_la_pagina <= 2000 \
                     and str(v.anio_que_dice_la_pagina) in texto:
                 usadas.append(u)
@@ -1319,7 +1326,8 @@ def juntar_santoral(ctx: Contexto) -> list[str]:
     url = "https://es.wikipedia.org/wiki/" + urllib.parse.quote(f"{ctx.hoy.day}_de_{MESES[ctx.hoy.month - 1]}")
     s = sopa(ctx.web.pedir(url, UA_WIKI))
     santos = items_seccion(s, "santoral")[:8]
-    efem = [x for x in items_seccion(s, "acontecimientos") if re.search(r"argentin|buenos aires|jun[ií]n", x, re.I)]
+    efem = [x for x in items_seccion(s, "acontecimientos")
+            + ["Nació: " + x for x in items_seccion(s, "nacimientos")] if re.search(r"argentin|buenos aires|jun[ií]n", x, re.I)]
     if not santos and not efem:
         raise RuntimeError("la página de Wikipedia no tiene las secciones esperadas")
     r = ctx.ia.pedir(
