@@ -16,7 +16,7 @@ from playwright.sync_api import sync_playwright
 TZ_AR = ZoneInfo("America/Argentina/Buenos_Aires")
 ESTADO_FILE = "estado.json"
 HTML_FILE = "index.html"
-MODELO = "gemini-2.5-flash"
+MODELO = "gemini-3.5-flash-lite"
 
 FUENTES_NOTICIAS = [
     ("La Verdad", "https://laverdadonline.com/"),
