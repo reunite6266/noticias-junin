@@ -555,6 +555,42 @@ FUENTES = [
 ]
 
 
+def fuente_portal(ctx: Contexto, medio: str, base: str) -> list[Nota]:
+    """Infonoroeste y Semanario usan el mismo sistema: portada con /nota/NÚMERO/ y fecha dentro de cada nota."""
+    links = {}
+    for a in sopa(ctx.web.html(base)).find_all("a", href=True):
+        url = urljoin(base, a["href"]).split("#")[0]
+        if (m := re.search(r"/nota/(\d+)/", url)):
+            links[int(m[1])] = url
+    notas = []
+    for numero in sorted(links, reverse=True)[:20]:
+        try:
+            crudo = ctx.web.html(links[numero])
+        except Exception as e:
+            print(f"[{medio}] {links[numero]}: {e}")
+            continue
+        fecha = re.search(r'"datePublished"\s*:\s*"([^"]+)"', crudo)
+        seccion = re.search(r'"articleSection"\s*:\s*"([^"]*)"', crudo)
+        s = sopa(crudo)
+        cuerpo = s.select_one(".fparrafo .wysiwyg")
+        if not (fecha and cuerpo and s.h1):
+            continue
+        titulo, texto = limpio(s.h1.get_text(" ")), limpio(cuerpo.get_text(" "))
+        # Cubren toda la región: solo interesan las notas que hablan de Junín desde el principio
+        if re.search(r"jun[ií]n|juninense", titulo + " " + texto[:500], re.I):
+            notas.append(Nota(medio, titulo, links[numero], leer_fecha(fecha[1]), texto,
+                              sin_acentos(seccion[1]) if seccion and seccion[1] != "Regionales" else ""))
+    return notas
+
+
+FUENTES += [
+    ("Infonoroeste", "https://infonoroeste.com.ar/",
+     lambda ctx: fuente_portal(ctx, "Infonoroeste", "https://infonoroeste.com.ar/")),
+    ("Semanario de Junín", "https://semanariodejunin.com.ar/",
+     lambda ctx: fuente_portal(ctx, "Semanario de Junín", "https://semanariodejunin.com.ar/")),
+]
+
+
 def rescatar_notas(ctx: Contexto, medio: str, portada: str) -> list[Nota]:
     """Nivel 2: la regla fija no sirvió, Gemini elige los links de noticias de la portada."""
     s = sopa(ctx.web.con_navegador(portada)[0])
