@@ -1167,7 +1167,7 @@ def redactar(ctx: Contexto, notas: list[Nota]) -> tuple[dict[str, list[dict]], l
         "renglones de diálogo que empiecen con raya (—). Del estilo: '—Doctor, veo doble. ¿Qué hago?' '—Siéntese en esa "
         "silla. No, en la otra.' No copies ese ni uses el del hijo lindo o el papá guapo. Sin política, religión, enfermedades graves, groserías ni "
         f"estereotipos. Distinto de estos:\n{chistes or '(ninguno)'}\n\nYA PUBLICADO en días anteriores (no lo repitas "
-        f"salvo que haya una novedad real):\n{ya or '(nada)'}\n\nNOTAS:\n{listado(notas, 1500)}", Borrador, insistir=True)
+        f"salvo que haya una novedad real o que ocurra hoy):\n{ya or '(nada)'}\n\nNOTAS:\n{listado(notas, 1500)}", Borrador, insistir=True)
     puntos, eventos = b.puntos, b.eventos
     chiste = "\n".join(limpio(x) for x in b.chiste_renglones if limpio(x))
     try:
@@ -1178,7 +1178,7 @@ def redactar(ctx: Contexto, notas: list[Nota]) -> tuple[dict[str, list[dict]], l
             "NOTAS y devolvé la versión corregida COMPLETA. Revisá, en este orden:\n1. Todo dato del texto está en sus "
             "notas; si no, corregilo o sacalo.\n2. No falta ningún hecho local importante de las NOTAS; si falta, "
             "agregalo.\n3. No hay dos puntos del mismo hecho.\n4. Cada punto está en su sección y tiene datos concretos."
-            "\n5. No se repite nada YA PUBLICADO sin novedad.\nEn cambios, una línea por corrección.\n\n"
+            "\n5. No se repite nada YA PUBLICADO, salvo que haya una novedad real o que ocurra hoy.\nEn cambios, una línea por corrección.\n\n"
             f"YA PUBLICADO:\n{ya or '(nada)'}\n\nBORRADOR:\n{borr}\n\nNOTAS:\n{listado(notas, 1500)}", Control, insistir=True)
         if len(c.puntos) >= len(puntos) * 0.6:
             puntos, eventos = c.puntos, c.eventos
